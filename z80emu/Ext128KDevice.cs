@@ -47,24 +47,7 @@ namespace z80emu
             }
             else if (highPart == 0x7F)
             {
-                var bank = value & 0b111;
-                var shadow = (value & 0b1000) != 0;
-                var oldrom = (value & 0b10000) != 0;
-                var disable = (value & 0b100000) != 0;
-
-                this.memory.SetBank((byte)bank);
-                if (shadow)
-                    this.memory.ShowShadowScreen();
-                else
-                    this.memory.ShowNormalScreen();
-
-                if (oldrom)
-                    this.memory.Select48KROM();
-                else
-                    this.memory.Select128KROM();
-
-                if (disable)
-                    this.memory.DisablePaging();
+                this.memory.ApplyPaging(value);
             }
         }
 

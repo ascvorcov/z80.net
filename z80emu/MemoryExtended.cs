@@ -47,6 +47,44 @@ namespace z80emu
                 this.memory_layout[3] = this.banks[bank];
             }
         }
+
+        internal void ApplyPaging(byte value)
+        {
+            if (this.pagingDisabled)
+            {
+                return;
+            }
+
+            SetBank((byte)(value & 0b111));
+            if ((value & 0b1000) != 0)
+                ShowShadowScreen();
+            else
+                ShowNormalScreen();
+
+            if ((value & 0b10000) != 0)
+                Select48KROM();
+            else
+                Select128KROM();
+
+            if ((value & 0b100000) != 0)
+                DisablePaging();
+        }
+
+        internal MemoryMapSnapshot GetMapSnapshot()
+        {
+            var romPage = ReferenceEquals(this.memory_layout[0].Array, this.rom128K.Array) ? 0 : 1;
+            return new MemoryMapSnapshot(
+                new MemoryPageMapping(0x0000, MemoryPageKind.Rom, romPage),
+                new MemoryPageMapping(0x4000, MemoryPageKind.Ram, GetBankAt(0x4000)),
+                new MemoryPageMapping(0x8000, MemoryPageKind.Ram, GetBankAt(0x8000)),
+                new MemoryPageMapping(0xC000, MemoryPageKind.Ram, GetBankAt(0xC000)));
+        }
+
+        private int? GetBankAt(ushort address)
+        {
+            var page = this.memory_layout[address >> 14];
+            return ReferenceEquals(page.Array, this.raw_memory) ? page.Offset / 0x4000 : (int?)null;
+        }
         public void Select128KROM()
         {
             if (this.pagingDisabled)

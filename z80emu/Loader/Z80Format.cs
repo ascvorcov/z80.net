@@ -90,7 +90,10 @@ namespace z80emu.Loader
                 i += datalen;
             }
             if (use128k)
-                SetBank(3);
+            {
+                var paging = len >= 4 && data.Length > 35 ? data[35] : (byte)0;
+                ((MemoryExtended)this.computer.Memory).ApplyPaging(paging);
+            }
         }
 
         private ushort SetBank(byte bank)

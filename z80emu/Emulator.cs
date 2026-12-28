@@ -1,6 +1,7 @@
 namespace z80emu
 {
     using System;
+    using System.Collections.Generic;
     using System.Drawing;
     using System.IO;
     using System.Threading;
@@ -11,6 +12,11 @@ namespace z80emu
         private IComputer speccy;
         private TapePlayer player;
         private object sync = new object();
+        private IMemory observedMemory;
+        private IMemory observedMemoryTarget;
+        private readonly List<MemoryWrittenEventArgs> pendingMemoryWrites = new List<MemoryWrittenEventArgs>();
+        private long executionSequence;
+        private long activeExecutionSequence;
 
         public Emulator(bool use128K = false, ILoader loader = null)
         {
@@ -24,7 +30,7 @@ namespace z80emu
             {
                 lock (this.sync)
                 {
-                    bool continueExecution = this.speccy.CPU.Tick(this.speccy.Memory);
+                    bool continueExecution = TickCpu();
                     if (!continueExecution)
                     {
                         break;
@@ -51,7 +57,7 @@ namespace z80emu
             {
                 lock (this.sync)
                 {
-                    bool continueExecution = this.speccy.CPU.Tick(this.speccy.Memory);
+                    bool continueExecution = TickCpu();
                     if (!continueExecution)
                     {
                         break;
@@ -100,6 +106,20 @@ namespace z80emu
         public int SoundChannelsCount => this.speccy.ULA.GetSettings().SoundChannelsCount;
         public int VideoFrameSize => this.speccy.ULA.GetSettings().VideoFrameSize;
 
+        /// <summary>Raised after each successful CPU tick. Handlers run synchronously on the emulation thread.</summary>
+        public event EventHandler<CpuStepCompletedEventArgs> CpuStepCompleted;
+
+        /// <summary>Raised after a CPU tick for each memory write made during that tick.</summary>
+        public event EventHandler<MemoryWrittenEventArgs> MemoryWritten;
+
+        public CpuStateSnapshot GetStateSnapshot()
+        {
+            lock (this.sync)
+            {
+                return CaptureState(this.speccy.CPU);
+            }
+        }
+
         public void KeyDown(Key key)=> this.speccy.ULA.KeyDown(key);
 
         public void KeyUp(Key key) => this.speccy.ULA.KeyUp(key);
@@ -123,6 +143,8 @@ namespace z80emu
             {
                 var fmt = new Z80Format(data);
                 this.speccy = fmt.LoadZ80();
+                this.observedMemory = null;
+                this.observedMemoryTarget = null;
             }
         }
 
@@ -134,5 +156,142 @@ namespace z80emu
 
         public event NextFrameEventHandler NextFrame = delegate {};
         public event NextSoundEventHandler NextSound = delegate {};
+
+        private bool TickCpu()
+        {
+            var cpu = this.speccy.CPU;
+            var observeStep = CpuStepCompleted != null;
+            var before = observeStep ? CaptureState(cpu) : default;
+            var instructionExecuted = !cpu.Halted;
+            var sequence = this.executionSequence + 1;
+            this.pendingMemoryWrites.Clear();
+            this.activeExecutionSequence = sequence;
+
+            bool continueExecution;
+            try
+            {
+                continueExecution = cpu.Tick(GetExecutionMemory());
+            }
+            catch
+            {
+                this.pendingMemoryWrites.Clear();
+                throw;
+            }
+
+            if (!continueExecution)
+            {
+                this.pendingMemoryWrites.Clear();
+                return false;
+            }
+
+            this.executionSequence = sequence;
+            var after = observeStep ? CaptureState(cpu) : default;
+            var writes = this.pendingMemoryWrites.ToArray();
+            this.pendingMemoryWrites.Clear();
+
+            if (observeStep)
+            {
+                CpuStepCompleted?.Invoke(this, new CpuStepCompletedEventArgs(sequence, before, after, instructionExecuted));
+            }
+
+            foreach (var write in writes)
+            {
+                MemoryWritten?.Invoke(this, write);
+            }
+
+            return true;
+        }
+
+        private IMemory GetExecutionMemory()
+        {
+            if (MemoryWritten == null)
+            {
+                return this.speccy.Memory;
+            }
+
+            if (this.observedMemory == null || !ReferenceEquals(this.observedMemoryTarget, this.speccy.Memory))
+            {
+                this.observedMemoryTarget = this.speccy.Memory;
+                this.observedMemory = new ObservedMemory(this.observedMemoryTarget, this);
+            }
+
+            return this.observedMemory;
+        }
+
+        private void RecordMemoryWrite(ushort address, byte previousValue, byte value)
+        {
+            var mapping = CaptureMemoryMap().Resolve(address);
+            this.pendingMemoryWrites.Add(new MemoryWrittenEventArgs(
+                this.activeExecutionSequence,
+                address,
+                mapping,
+                previousValue,
+                value));
+        }
+
+        private CpuStateSnapshot CaptureState(CPU cpu)
+        {
+            return new CpuStateSnapshot(
+                cpu.regPC.Value,
+                cpu.regSP.Value,
+                cpu.regAF.Value,
+                cpu.Registers.BC.Value,
+                cpu.Registers.DE.Value,
+                cpu.Registers.HL.Value,
+                cpu.regIX.Value,
+                cpu.regIY.Value,
+                cpu.regAFx.Value,
+                cpu.RegistersCopy.BC.Value,
+                cpu.RegistersCopy.DE.Value,
+                cpu.RegistersCopy.HL.Value,
+                cpu.regI.Value,
+                cpu.regR.Value,
+                cpu.IFF1,
+                cpu.IFF2,
+                cpu.InterruptMode,
+                cpu.Halted,
+                cpu.Clock.Ticks,
+                CaptureMemoryMap());
+        }
+
+        private MemoryMapSnapshot CaptureMemoryMap()
+        {
+            if (this.speccy is Spectrum128K spectrum128)
+            {
+                return spectrum128.MemoryExt.GetMapSnapshot();
+            }
+
+            return new MemoryMapSnapshot(
+                new MemoryPageMapping(0x0000, MemoryPageKind.Rom, 0),
+                new MemoryPageMapping(0x4000, MemoryPageKind.Ram, null),
+                new MemoryPageMapping(0x8000, MemoryPageKind.Ram, null),
+                new MemoryPageMapping(0xC000, MemoryPageKind.Ram, null));
+        }
+
+        private sealed class ObservedMemory : IMemory
+        {
+            private readonly IMemory inner;
+            private readonly Emulator emulator;
+
+            public ObservedMemory(IMemory inner, Emulator emulator)
+            {
+                this.inner = inner;
+                this.emulator = emulator;
+            }
+
+            public void Dump() => this.inner.Dump();
+
+            public byte ReadByte(ushort offset) => this.inner.ReadByte(offset);
+
+            public void WriteByte(ushort offset, byte data)
+            {
+                var previousValue = this.inner.ReadByte(offset);
+                this.inner.WriteByte(offset, data);
+                var value = this.inner.ReadByte(offset);
+                this.emulator.RecordMemoryWrite(offset, previousValue, value);
+            }
+
+            public ReadOnlySpan<byte> ReadScreen(ushort offset, ushort size) => this.inner.ReadScreen(offset, size);
+        }
     }
 }
