@@ -7,13 +7,47 @@ using System.Text.Json;
 
 namespace z80emu
 {
-    /// <summary>Collects compact code-coverage and final RAM-write data for the currently loaded snapshot.</summary>
+    /// <summary>Collects instruction versions, their transitions and the latest RAM writes for the currently loaded snapshot.</summary>
     public sealed class ExecutionTraceRecorder : IDisposable
     {
         private readonly object sync = new object();
         private readonly Emulator emulator;
-        private readonly HashSet<(int Bank, ushort Address)> locations = new HashSet<(int Bank, ushort Address)>();
-        private readonly Dictionary<(int Bank, ushort Address), TraceRamWrite> ramWrites = new Dictionary<(int Bank, ushort Address), TraceRamWrite>();
+        private readonly record struct VersionKey(ushort Address, int? Bank, int? Rom, InstructionEncoding Encoding);
+        private sealed class Version
+        {
+            public VersionKey Key;
+            public long Hits;
+            public Dictionary<(int Offset, int? From), long> Writers;
+            public readonly Dictionary<(int To, ushort? InterruptReturnAddress), long> Successors = new();
+
+            public TraceLocation Export() => new TraceLocation
+            {
+                Address = Key.Address,
+                C000Bank = Key.Bank,
+                RomPage = Key.Rom,
+                Bytes = Key.Encoding.ToHex(),
+                Hits = Hits,
+                Writers = Writers?.Select(entry => new TraceCodeWriter
+                {
+                    Offset = entry.Key.Offset,
+                    From = entry.Key.From,
+                    Fetches = entry.Value
+                }).ToList() ?? new List<TraceCodeWriter>(),
+                Successors = Successors.Select(edge => new TraceEdge
+                {
+                    To = edge.Key.To,
+                    Count = edge.Value,
+                    InterruptReturnAddress = edge.Key.InterruptReturnAddress
+                }).ToList()
+            };
+        }
+
+        private readonly Dictionary<VersionKey, int> indices = new();
+        private readonly List<Version> locations = new();
+        private readonly Dictionary<(int Bank, int Offset), TraceRamWrite> ramWrites = new();
+        private readonly Dictionary<(int Bank, int Offset), int?> lastChange = new();
+        private int previous = -1;
+        private ushort? pendingInterrupt;
         private string snapshotSha256 = string.Empty;
         private bool isRecording;
         private long cpuTicks;
@@ -52,18 +86,12 @@ namespace z80emu
             {
                 return new ExecutionTraceDocument
                 {
+                    SchemaVersion = 2,
                     SnapshotSha256 = this.snapshotSha256,
                     CpuTicks = this.cpuTicks,
                     ExecutedInstructions = this.executedInstructions,
-                    Locations = this.locations
-                        .OrderBy(location => location.Bank)
-                        .ThenBy(location => location.Address)
-                        .Select(location => new TraceLocation
-                        {
-                            Address = location.Address,
-                            C000Bank = location.Bank < 0 ? (int?)null : location.Bank
-                        })
-                        .ToList(),
+                    // Array order is the stable version ID. Do not sort after collecting edges.
+                    Locations = this.locations.Select(location => location.Export()).ToList(),
                     RamWrites = this.ramWrites.Values
                         .OrderBy(write => write.Bank)
                         .ThenBy(write => write.Address)
@@ -97,8 +125,12 @@ namespace z80emu
         {
             lock (this.sync)
             {
+                this.indices.Clear();
                 this.locations.Clear();
+                this.previous = -1;
+                this.pendingInterrupt = null;
                 this.ramWrites.Clear();
+                this.lastChange.Clear();
                 this.snapshotSha256 = args.SnapshotSha256;
                 this.cpuTicks = 0;
                 this.executedInstructions = 0;
@@ -119,13 +151,13 @@ namespace z80emu
                 if (args.InstructionExecuted)
                 {
                     this.executedInstructions++;
-                    AddLocation(args.Before);
+                    RecordVersion(args.Before, args.Encoding);
+                    this.pendingInterrupt = null;
                 }
 
-                if (args.After.ProgramCounter != args.Before.ProgramCounter && !args.After.IsHalted)
-                {
-                    AddLocation(args.After);
-                }
+                // Idle HALT cycles do not execute instructions, but can accept an interrupt.
+                if (args.InterruptReturnAddress.HasValue)
+                    this.pendingInterrupt = args.InterruptReturnAddress;
             }
         }
 
@@ -143,8 +175,10 @@ namespace z80emu
                     return;
                 }
 
-                var bank = args.Page.PageNumber ?? -1;
-                this.ramWrites[(bank, args.Address)] = new TraceRamWrite
+                var physical = Physical(args.Address, args.Page.PageNumber);
+                if (args.ValueChanged)
+                    this.lastChange[physical] = args.IsInterruptWrite ? null : this.previous;
+                this.ramWrites[physical] = new TraceRamWrite
                 {
                     Address = args.Address,
                     Bank = args.Page.PageNumber,
@@ -153,10 +187,43 @@ namespace z80emu
             }
         }
 
-        private void AddLocation(CpuStateSnapshot state)
+        // On 128K the fixed pages and the paged window may alias the same RAM byte.
+        private static (int Bank, int Offset) Physical(ushort address, int? bank) =>
+            bank.HasValue ? (bank.Value, address & 0x3FFF) : (-1, address);
+
+        private void RecordVersion(CpuStateSnapshot state, InstructionEncoding encoding)
         {
-            var bank = state.MemoryMap.PageC000.PageNumber ?? -1;
-            this.locations.Add((bank, state.ProgramCounter));
+            var key = new VersionKey(state.ProgramCounter, state.MemoryMap.PageC000.PageNumber,
+                state.MemoryMap.Page0000.PageNumber, encoding);
+            if (!this.indices.TryGetValue(key, out var index))
+            {
+                index = this.locations.Count;
+                this.indices.Add(key, index);
+                this.locations.Add(new Version { Key = key });
+            }
+
+            var version = this.locations[index];
+            version.Hits++;
+            for (var i = 0; i < encoding.Length; i++)
+            {
+                var address = unchecked((ushort)(state.ProgramCounter + i));
+                var page = state.MemoryMap.Resolve(address);
+                if (page.Kind != MemoryPageKind.Ram ||
+                    !this.lastChange.TryGetValue(Physical(address, page.PageNumber), out var writer))
+                    continue;
+                version.Writers ??= new();
+                version.Writers.TryGetValue((i, writer), out var fetches);
+                version.Writers[(i, writer)] = fetches + 1;
+            }
+
+            if (this.previous >= 0)
+            {
+                var edges = this.locations[this.previous].Successors;
+                var transition = (index, this.pendingInterrupt);
+                edges.TryGetValue(transition, out var count);
+                edges[transition] = count + 1;
+            }
+            this.previous = index;
         }
     }
 }

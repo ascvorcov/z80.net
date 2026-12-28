@@ -28,6 +28,9 @@ namespace z80emu
         public int InterruptMode = 0;
         public bool Halted = false;
         public Clock Clock;
+        internal bool CaptureEncoding;
+        internal InstructionEncoding LastEncoding;
+        internal ushort? InterruptReturnAddress;
 
         public IInstruction handler;
 
@@ -46,6 +49,7 @@ namespace z80emu
 
         public bool Tick(IMemory memory)
         {
+            InterruptReturnAddress = null;
             bool allowCheckInterrupt = true;
             if (!this.Halted)
             {
@@ -121,6 +125,7 @@ namespace z80emu
             if (!IFF1)
                 return; // interrupts disabled
 
+            InterruptReturnAddress = regPC.Value;
             Halted = false;
             IFF1 = IFF2 = false;
             switch(InterruptMode)

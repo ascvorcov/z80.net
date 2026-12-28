@@ -83,6 +83,9 @@ namespace z80emu
 
         public State Execute(IMemory mem)
         {
+            // The handler may overwrite its own operands or switch the visible memory bank.
+            if (this.cpu.CaptureEncoding)
+                this.cpu.LastEncoding = InstructionEncoding.Read(mem, this.PC.Value, this.size);
             var state = this.handler.Invoke(mem);
             var rDelta = this.size == 1 ? 1 : 2;
             this.R.Value = (byte)((this.R.Value + rDelta) & 0x7F); // increment only 7 bits

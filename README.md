@@ -36,6 +36,21 @@ emulator.MemoryWritten += (_, write) =>
                       $"page {write.Page.PageNumber}:{write.Address:X4}");
 ```
 
+### Session trace schema 2
+
+Attach `ExecutionTraceRecorder` before loading a snapshot. The desktop UI uses the same recorder.
+Each `locations` index identifies an executed version by PC, C000 bank, ROM page and fetched
+`bytes` (hex in memory order, captured before the handler). `hits` counts executions.
+`successors` counts pairs of consecutive executed versions by index. If an interrupt intervened,
+`interruptReturnAddress` gives the logical PC pushed on the stack and `to` is the handler entry.
+HALT wait ticks and the unexecuted PC after the last tick do not create locations.
+
+For each instruction byte, `writers` groups fetches by the last instruction that changed the
+physical RAM byte. `offset` is relative to PC and `from` is a location index or null for an
+interrupt stack write. Original bytes have no writer. `ramWrites` keeps the last value per
+physical RAM byte for reconstructing the final state. The trace aggregates observations and
+does not retain a timeline or a full memory image per step.
+
 ## Bugs and limitations:
 
 * Ubuntu version doesn't react on keydown events

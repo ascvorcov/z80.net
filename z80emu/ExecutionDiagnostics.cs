@@ -90,6 +90,50 @@ namespace z80emu
 
         [JsonPropertyName("c000Bank")]
         public int? C000Bank { get; init; }
+
+        // Schema 2 adds the fetched bytes, page context and observed version-to-version edges.
+        [JsonPropertyName("romPage")]
+        public int? RomPage { get; init; }
+
+        [JsonPropertyName("bytes")]
+        public string Bytes { get; init; } = string.Empty;
+
+        [JsonPropertyName("hits")]
+        public long Hits { get; init; }
+
+        [JsonPropertyName("successors")]
+        public List<TraceEdge> Successors { get; init; } = new List<TraceEdge>();
+
+        [JsonPropertyName("writers")]
+        public List<TraceCodeWriter> Writers { get; init; } = new List<TraceCodeWriter>();
+    }
+
+    /// <summary>Last value-changing write seen for an instruction byte before one or more fetches.</summary>
+    public sealed class TraceCodeWriter
+    {
+        [JsonPropertyName("offset")]
+        public int Offset { get; init; }
+
+        /// <summary>Location index of the writer, or null for an interrupt stack write.</summary>
+        [JsonPropertyName("from")]
+        public int? From { get; init; }
+
+        [JsonPropertyName("fetches")]
+        public long Fetches { get; init; }
+    }
+
+    public sealed class TraceEdge
+    {
+        /// <summary>Zero-based index in the document's locations array.</summary>
+        [JsonPropertyName("to")]
+        public int To { get; init; }
+
+        [JsonPropertyName("count")]
+        public long Count { get; init; }
+
+        [JsonPropertyName("interruptReturnAddress")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ushort? InterruptReturnAddress { get; init; }
     }
 
     public sealed class TraceRamWrite
@@ -102,6 +146,27 @@ namespace z80emu
 
         [JsonPropertyName("value")]
         public byte Value { get; init; }
+    }
+
+    /// <summary>Instruction bytes in fetch order, low byte first. Empty on HALT wait cycles.</summary>
+    public readonly record struct InstructionEncoding(uint Packed, byte Length)
+    {
+        internal static InstructionEncoding Read(IMemory memory, ushort pc, byte length)
+        {
+            if (length is < 1 or > 4)
+                throw new InvalidOperationException($"Unexpected instruction length {length}.");
+            uint packed = 0;
+            for (var i = 0; i < length; i++)
+                packed |= (uint)memory.ReadByte(unchecked((ushort)(pc + i))) << (8 * i);
+            return new InstructionEncoding(packed, length);
+        }
+
+        public string ToHex()
+        {
+            Span<byte> buffer = stackalloc byte[4];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(buffer, Packed);
+            return Convert.ToHexString(buffer[..Length]);
+        }
     }
 
     public sealed class CpuStepCompletedEventArgs : EventArgs
@@ -118,6 +183,9 @@ namespace z80emu
         public CpuStateSnapshot Before { get; }
         public CpuStateSnapshot After { get; }
         public bool InstructionExecuted { get; }
+        public InstructionEncoding Encoding { get; init; }
+        /// <summary>PC pushed by an interrupt accepted at the end of this tick, if any.</summary>
+        public ushort? InterruptReturnAddress { get; init; }
     }
 
     public sealed class MemoryWrittenEventArgs : EventArgs
@@ -136,6 +204,7 @@ namespace z80emu
         public MemoryPageMapping Page { get; }
         public byte PreviousValue { get; }
         public byte Value { get; }
+        public bool IsInterruptWrite { get; init; }
         public bool ValueChanged => PreviousValue != Value;
     }
 }

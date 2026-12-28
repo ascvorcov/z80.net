@@ -176,6 +176,7 @@ namespace z80emu
             bool continueExecution;
             try
             {
+                cpu.CaptureEncoding = observeStep;
                 continueExecution = cpu.Tick(GetExecutionMemory());
             }
             catch
@@ -197,7 +198,11 @@ namespace z80emu
 
             if (observeStep)
             {
-                CpuStepCompleted?.Invoke(this, new CpuStepCompletedEventArgs(sequence, before, after, instructionExecuted));
+                CpuStepCompleted?.Invoke(this, new CpuStepCompletedEventArgs(sequence, before, after, instructionExecuted)
+                {
+                    Encoding = instructionExecuted ? cpu.LastEncoding : default,
+                    InterruptReturnAddress = cpu.InterruptReturnAddress
+                });
             }
 
             foreach (var write in writes)
@@ -232,7 +237,10 @@ namespace z80emu
                 address,
                 mapping,
                 previousValue,
-                value));
+                value)
+            {
+                IsInterruptWrite = this.speccy.CPU.InterruptReturnAddress.HasValue
+            });
         }
 
         private CpuStateSnapshot CaptureState(CPU cpu)
