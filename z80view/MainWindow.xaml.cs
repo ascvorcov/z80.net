@@ -42,7 +42,7 @@ namespace z80view
 
             var emulator = new z80emu.Emulator();
             var invalidator = new UIInvalidator(((Grid) Content).Children.First());
-            var askfile = new AskUserFile();
+            var askfile = new AskUserFile(this);
             var soundDevice = SoundDeviceFactory.Create(emulator);
 
             _viewModel = new EmulatorViewModel(invalidator, askfile, soundDevice, emulator);

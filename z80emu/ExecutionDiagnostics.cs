@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace z80emu
 {
@@ -49,6 +51,58 @@ namespace z80emu
         bool IsHalted,
         long TStates,
         MemoryMapSnapshot MemoryMap);
+
+    public sealed class SnapshotLoadedEventArgs : EventArgs
+    {
+        public SnapshotLoadedEventArgs(string snapshotSha256)
+        {
+            SnapshotSha256 = snapshotSha256;
+        }
+
+        public string SnapshotSha256 { get; }
+    }
+
+    public sealed class ExecutionTraceDocument
+    {
+        [JsonPropertyName("schemaVersion")]
+        public int SchemaVersion { get; init; } = 1;
+
+        [JsonPropertyName("snapshotSha256")]
+        public string SnapshotSha256 { get; init; } = string.Empty;
+
+        [JsonPropertyName("cpuTicks")]
+        public long CpuTicks { get; init; }
+
+        [JsonPropertyName("executedInstructions")]
+        public long ExecutedInstructions { get; init; }
+
+        [JsonPropertyName("locations")]
+        public List<TraceLocation> Locations { get; init; } = new List<TraceLocation>();
+
+        [JsonPropertyName("ramWrites")]
+        public List<TraceRamWrite> RamWrites { get; init; } = new List<TraceRamWrite>();
+    }
+
+    public sealed class TraceLocation
+    {
+        [JsonPropertyName("address")]
+        public ushort Address { get; init; }
+
+        [JsonPropertyName("c000Bank")]
+        public int? C000Bank { get; init; }
+    }
+
+    public sealed class TraceRamWrite
+    {
+        [JsonPropertyName("address")]
+        public ushort Address { get; init; }
+
+        [JsonPropertyName("bank")]
+        public int? Bank { get; init; }
+
+        [JsonPropertyName("value")]
+        public byte Value { get; init; }
+    }
 
     public sealed class CpuStepCompletedEventArgs : EventArgs
     {

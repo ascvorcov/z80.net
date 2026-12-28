@@ -5,6 +5,7 @@
         <StackPanel Margin="10" HorizontalAlignment="Right" VerticalAlignment="Top" >
             <Button Command="{Binding DumpCommand}" Margin="5" Background="Transparent" Foreground="White" Content="Dump"/>
             <Button Command="{Binding LoadCommand}" Margin="5" Background="Transparent" Foreground="White" Content="Load"/>
+            <Button Command="{Binding TraceCommand}" Margin="5" Background="Transparent" Foreground="White" Content="Save trace"/>
             <TextBlock Text="{Binding FPS}" Margin="5" Background="Transparent" Foreground="White"/>
             <TextBlock Text="{Binding LostSoundFrames}" Margin="5" Background="Transparent" Foreground="White"/>
             <Slider Value="{Binding Delay}"

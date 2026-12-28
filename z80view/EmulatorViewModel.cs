@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
@@ -32,6 +33,8 @@ namespace z80view
 
         private readonly Emulator emulator;
 
+        private readonly ExecutionTraceRecorder traceRecorder;
+
         private readonly KeyMapping keyMapping;
 
         private readonly BlockingCollection<SoundEventArgs> sound = new BlockingCollection<SoundEventArgs>();
@@ -48,11 +51,13 @@ namespace z80view
             this.askFile = askFile;
             this.soundDevice = sound;
             this.emulator = emulator;
+            this.traceRecorder = new ExecutionTraceRecorder(emulator);
 
             this.keyMapping = new KeyMapping();
             this.Bitmap = new WriteableBitmap(new Avalonia.PixelSize(352, 312), new Avalonia.Vector(1, 1), PixelFormat.Rgba8888);
             this.DumpCommand = new ActionCommand(Dump);
             this.LoadCommand = new ActionCommand(Load);
+            this.TraceCommand = new ActionCommand(SaveTrace);
 
             this.emulatorThread = new Thread(RunEmulator);
             this.emulatorThread.Start();
@@ -67,6 +72,8 @@ namespace z80view
         public ICommand DumpCommand { get; }
 
         public ICommand LoadCommand { get; }
+
+        public ICommand TraceCommand { get; }
 
         public WriteableBitmap Bitmap { get; }
 
@@ -89,6 +96,7 @@ namespace z80view
             this.emulatorThread.Join();
             this.drawingThread.Join();
             this.soundThread.Join();
+            this.traceRecorder.Dispose();
 
             this.cancellation.Dispose();
             this.nextFrame.Dispose();
@@ -130,8 +138,28 @@ namespace z80view
             var file = await this.askFile.AskFile();
             if (file != null)
             {
+                if (Path.GetExtension(file).Equals(".tap", StringComparison.OrdinalIgnoreCase))
+                {
+                    this.traceRecorder.Stop();
+                }
+
                 this.emulator.Load(file);
                 this.soundDevice.Reset();
+            }
+        }
+
+        private async void SaveTrace()
+        {
+            if (!this.traceRecorder.IsRecording)
+            {
+                return;
+            }
+
+            var file = await this.askFile.SaveTraceFile();
+            if (file != null)
+            {
+                this.traceRecorder.Stop();
+                this.traceRecorder.Save(file);
             }
         }
 

@@ -4,6 +4,7 @@ namespace z80emu
     using System.Collections.Generic;
     using System.Drawing;
     using System.IO;
+    using System.Security.Cryptography;
     using System.Threading;
     using z80emu.Loader;
 
@@ -112,6 +113,9 @@ namespace z80emu
         /// <summary>Raised after a CPU tick for each memory write made during that tick.</summary>
         public event EventHandler<MemoryWrittenEventArgs> MemoryWritten;
 
+        /// <summary>Raised after a Z80 snapshot has been loaded successfully.</summary>
+        public event EventHandler<SnapshotLoadedEventArgs> SnapshotLoaded;
+
         public CpuStateSnapshot GetStateSnapshot()
         {
             lock (this.sync)
@@ -145,6 +149,8 @@ namespace z80emu
                 this.speccy = fmt.LoadZ80();
                 this.observedMemory = null;
                 this.observedMemoryTarget = null;
+                var snapshotSha256 = Convert.ToHexString(SHA256.HashData(data));
+                SnapshotLoaded?.Invoke(this, new SnapshotLoadedEventArgs(snapshotSha256));
             }
         }
 
