@@ -50,6 +50,7 @@ namespace z80emu
         private ushort? pendingInterrupt;
         private string snapshotSha256 = string.Empty;
         private bool isRecording;
+        private bool disposed;
         private long cpuTicks;
         private long executedInstructions;
 
@@ -57,8 +58,6 @@ namespace z80emu
         {
             this.emulator = emulator ?? throw new ArgumentNullException(nameof(emulator));
             this.emulator.SnapshotLoaded += OnSnapshotLoaded;
-            this.emulator.CpuStepCompleted += OnCpuStepCompleted;
-            this.emulator.MemoryWritten += OnMemoryWritten;
         }
 
         public bool IsRecording
@@ -76,6 +75,7 @@ namespace z80emu
         {
             lock (this.sync)
             {
+                this.emulator.TickRecorded -= OnTickRecorded;
                 this.isRecording = false;
             }
         }
@@ -115,16 +115,21 @@ namespace z80emu
 
         public void Dispose()
         {
-            this.emulator.SnapshotLoaded -= OnSnapshotLoaded;
-            this.emulator.CpuStepCompleted -= OnCpuStepCompleted;
-            this.emulator.MemoryWritten -= OnMemoryWritten;
-            Stop();
+            lock (this.sync)
+            {
+                this.disposed = true;
+                this.emulator.SnapshotLoaded -= OnSnapshotLoaded;
+                Stop();
+            }
         }
 
         private void OnSnapshotLoaded(object sender, SnapshotLoadedEventArgs args)
         {
             lock (this.sync)
             {
+                if (this.disposed) return;
+                if (!this.isRecording)
+                    this.emulator.TickRecorded += OnTickRecorded;
                 this.indices.Clear();
                 this.locations.Clear();
                 this.previous = -1;
@@ -138,7 +143,7 @@ namespace z80emu
             }
         }
 
-        private void OnCpuStepCompleted(object sender, CpuStepCompletedEventArgs args)
+        private void OnTickRecorded(CpuStepCompletedEventArgs args, MemoryWrittenEventArgs[] writes)
         {
             lock (this.sync)
             {
@@ -158,33 +163,27 @@ namespace z80emu
                 // Idle HALT cycles do not execute instructions, but can accept an interrupt.
                 if (args.InterruptReturnAddress.HasValue)
                     this.pendingInterrupt = args.InterruptReturnAddress;
+
+                // Stop/Save from the UI cannot cut between this fetch and its own writes.
+                foreach (var write in writes)
+                    RecordWrite(write);
             }
         }
 
-        private void OnMemoryWritten(object sender, MemoryWrittenEventArgs args)
+        private void RecordWrite(MemoryWrittenEventArgs args)
         {
             if (args.Page.Kind != MemoryPageKind.Ram)
-            {
                 return;
-            }
 
-            lock (this.sync)
+            var physical = Physical(args.Address, args.Page.PageNumber);
+            if (args.ValueChanged)
+                this.lastChange[physical] = args.IsInterruptWrite ? null : this.previous;
+            this.ramWrites[physical] = new TraceRamWrite
             {
-                if (!this.isRecording)
-                {
-                    return;
-                }
-
-                var physical = Physical(args.Address, args.Page.PageNumber);
-                if (args.ValueChanged)
-                    this.lastChange[physical] = args.IsInterruptWrite ? null : this.previous;
-                this.ramWrites[physical] = new TraceRamWrite
-                {
-                    Address = args.Address,
-                    Bank = args.Page.PageNumber,
-                    Value = args.Value
-                };
-            }
+                Address = args.Address,
+                Bank = args.Page.PageNumber,
+                Value = args.Value
+            };
         }
 
         // On 128K the fixed pages and the paged window may alias the same RAM byte.

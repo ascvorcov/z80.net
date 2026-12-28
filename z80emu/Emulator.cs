@@ -113,6 +113,9 @@ namespace z80emu
         /// <summary>Raised after a CPU tick for each memory write made during that tick.</summary>
         public event EventHandler<MemoryWrittenEventArgs> MemoryWritten;
 
+        // Consumers that need an atomic tick must see the step and its writes together.
+        internal event Action<CpuStepCompletedEventArgs, MemoryWrittenEventArgs[]> TickRecorded;
+
         /// <summary>Raised after a Z80 snapshot has been loaded successfully.</summary>
         public event EventHandler<SnapshotLoadedEventArgs> SnapshotLoaded;
 
@@ -166,7 +169,8 @@ namespace z80emu
         private bool TickCpu()
         {
             var cpu = this.speccy.CPU;
-            var observeStep = CpuStepCompleted != null;
+            var recorder = TickRecorded;
+            var observeStep = CpuStepCompleted != null || recorder != null;
             var before = observeStep ? CaptureState(cpu) : default;
             var instructionExecuted = !cpu.Halted;
             var sequence = this.executionSequence + 1;
@@ -177,7 +181,7 @@ namespace z80emu
             try
             {
                 cpu.CaptureEncoding = observeStep;
-                continueExecution = cpu.Tick(GetExecutionMemory());
+                continueExecution = cpu.Tick(GetExecutionMemory(recorder != null));
             }
             catch
             {
@@ -198,11 +202,13 @@ namespace z80emu
 
             if (observeStep)
             {
-                CpuStepCompleted?.Invoke(this, new CpuStepCompletedEventArgs(sequence, before, after, instructionExecuted)
+                var step = new CpuStepCompletedEventArgs(sequence, before, after, instructionExecuted)
                 {
                     Encoding = instructionExecuted ? cpu.LastEncoding : default,
                     InterruptReturnAddress = cpu.InterruptReturnAddress
-                });
+                };
+                recorder?.Invoke(step, writes);
+                CpuStepCompleted?.Invoke(this, step);
             }
 
             foreach (var write in writes)
@@ -213,9 +219,9 @@ namespace z80emu
             return true;
         }
 
-        private IMemory GetExecutionMemory()
+        private IMemory GetExecutionMemory(bool recording)
         {
-            if (MemoryWritten == null)
+            if (!recording && MemoryWritten == null)
             {
                 return this.speccy.Memory;
             }
