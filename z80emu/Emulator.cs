@@ -16,8 +16,10 @@ namespace z80emu
         private IMemory observedMemory;
         private IMemory observedMemoryTarget;
         private readonly List<MemoryWrittenEventArgs> pendingMemoryWrites = new List<MemoryWrittenEventArgs>();
+        private readonly List<MemoryAccessSample> pendingMemoryAccesses = new List<MemoryAccessSample>();
         private long executionSequence;
         private long activeExecutionSequence;
+        private ushort activeProgramCounter;
 
         public Emulator(bool use128K = false, ILoader loader = null)
         {
@@ -114,7 +116,7 @@ namespace z80emu
         public event EventHandler<MemoryWrittenEventArgs> MemoryWritten;
 
         // Consumers that need an atomic tick must see the step and its writes together.
-        internal event Action<CpuStepCompletedEventArgs, MemoryWrittenEventArgs[]> TickRecorded;
+        internal event Action<CpuStepCompletedEventArgs, MemoryWrittenEventArgs[], MemoryAccessSample[]> TickRecorded;
 
         /// <summary>Raised after a Z80 snapshot has been loaded successfully.</summary>
         public event EventHandler<SnapshotLoadedEventArgs> SnapshotLoaded;
@@ -175,7 +177,9 @@ namespace z80emu
             var instructionExecuted = !cpu.Halted;
             var sequence = this.executionSequence + 1;
             this.pendingMemoryWrites.Clear();
+            this.pendingMemoryAccesses.Clear();
             this.activeExecutionSequence = sequence;
+            this.activeProgramCounter = cpu.regPC.Value;
 
             bool continueExecution;
             try
@@ -186,19 +190,23 @@ namespace z80emu
             catch
             {
                 this.pendingMemoryWrites.Clear();
+                this.pendingMemoryAccesses.Clear();
                 throw;
             }
 
             if (!continueExecution)
             {
                 this.pendingMemoryWrites.Clear();
+                this.pendingMemoryAccesses.Clear();
                 return false;
             }
 
             this.executionSequence = sequence;
             var after = observeStep ? CaptureState(cpu) : default;
             var writes = this.pendingMemoryWrites.ToArray();
+            var accesses = this.pendingMemoryAccesses.ToArray();
             this.pendingMemoryWrites.Clear();
+            this.pendingMemoryAccesses.Clear();
 
             if (observeStep)
             {
@@ -207,7 +215,7 @@ namespace z80emu
                     Encoding = instructionExecuted ? cpu.LastEncoding : default,
                     InterruptReturnAddress = cpu.InterruptReturnAddress
                 };
-                recorder?.Invoke(step, writes);
+                recorder?.Invoke(step, writes, accesses);
                 CpuStepCompleted?.Invoke(this, step);
             }
 
@@ -238,6 +246,14 @@ namespace z80emu
         private void RecordMemoryWrite(ushort address, byte previousValue, byte value)
         {
             var mapping = CaptureMemoryMap().Resolve(address);
+            this.pendingMemoryAccesses.Add(new MemoryAccessSample(
+                this.activeExecutionSequence,
+                this.activeProgramCounter,
+                address,
+                mapping,
+                value,
+                IsWrite: true,
+                IsInterrupt: this.speccy.CPU.InterruptReturnAddress.HasValue));
             this.pendingMemoryWrites.Add(new MemoryWrittenEventArgs(
                 this.activeExecutionSequence,
                 address,
@@ -247,6 +263,18 @@ namespace z80emu
             {
                 IsInterruptWrite = this.speccy.CPU.InterruptReturnAddress.HasValue
             });
+        }
+
+        private void RecordMemoryRead(ushort address, MemoryPageMapping mapping, byte value)
+        {
+            this.pendingMemoryAccesses.Add(new MemoryAccessSample(
+                this.activeExecutionSequence,
+                this.activeProgramCounter,
+                address,
+                mapping,
+                value,
+                IsWrite: false,
+                IsInterrupt: this.speccy.CPU.InterruptReturnAddress.HasValue));
         }
 
         private CpuStateSnapshot CaptureState(CPU cpu)
@@ -301,7 +329,12 @@ namespace z80emu
 
             public void Dump() => this.inner.Dump();
 
-            public byte ReadByte(ushort offset) => this.inner.ReadByte(offset);
+            public byte ReadByte(ushort offset)
+            {
+                var value = this.inner.ReadByte(offset);
+                this.emulator.RecordMemoryRead(offset, this.emulator.CaptureMemoryMap().Resolve(offset), value);
+                return value;
+            }
 
             public void WriteByte(ushort offset, byte data)
             {

@@ -81,6 +81,10 @@ namespace z80emu
 
         [JsonPropertyName("ramWrites")]
         public List<TraceRamWrite> RamWrites { get; init; } = new List<TraceRamWrite>();
+
+        /// <summary>Aggregated data-memory accesses observed during execution.</summary>
+        [JsonPropertyName("memoryAccesses")]
+        public List<TraceMemoryAccess> MemoryAccesses { get; init; } = new List<TraceMemoryAccess>();
     }
 
     public sealed class TraceLocation
@@ -148,6 +152,47 @@ namespace z80emu
         public byte Value { get; init; }
     }
 
+    public enum TraceMemoryAccessKind
+    {
+        Read,
+        Write
+    }
+
+    /// <summary>
+    /// A byte memory access attributed to the instruction that caused it. Entries
+    /// are aggregated by source, address, mapping and access kind.
+    /// </summary>
+    public sealed class TraceMemoryAccess
+    {
+        [JsonPropertyName("sourceAddress")]
+        public ushort SourceAddress { get; init; }
+
+        [JsonPropertyName("address")]
+        public ushort Address { get; init; }
+
+        [JsonPropertyName("kind")]
+        public TraceMemoryAccessKind Kind { get; init; }
+
+        /// <summary>Width of the observed byte access, in bits.</summary>
+        [JsonPropertyName("width")]
+        public int Width { get; init; } = 8;
+
+        [JsonPropertyName("bank")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? Bank { get; init; }
+
+        [JsonPropertyName("romPage")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? RomPage { get; init; }
+
+        [JsonPropertyName("value")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public byte? Value { get; init; }
+
+        [JsonPropertyName("count")]
+        public long Count { get; init; } = 1;
+    }
+
     /// <summary>Instruction bytes in fetch order, low byte first. Empty on HALT wait cycles.</summary>
     public readonly record struct InstructionEncoding(uint Packed, byte Length)
     {
@@ -207,4 +252,13 @@ namespace z80emu
         public bool IsInterruptWrite { get; init; }
         public bool ValueChanged => PreviousValue != Value;
     }
+
+    internal readonly record struct MemoryAccessSample(
+        long Sequence,
+        ushort SourceAddress,
+        ushort Address,
+        MemoryPageMapping Page,
+        byte Value,
+        bool IsWrite,
+        bool IsInterrupt);
 }
