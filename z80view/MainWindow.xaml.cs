@@ -45,7 +45,8 @@ namespace z80view
             var askfile = new AskUserFile(this);
             var soundDevice = SoundDeviceFactory.Create(emulator);
 
-            _viewModel = new EmulatorViewModel(invalidator, askfile, soundDevice, emulator);
+            _viewModel = new EmulatorViewModel(invalidator, askfile, soundDevice, emulator,
+                StartupArguments.SnapshotPath, StartupArguments.TraceOutputPath);
             this.Closed += (s,e) => _viewModel.Stop();
         }
     }

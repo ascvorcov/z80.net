@@ -35,6 +35,8 @@ namespace z80view
 
         private readonly ExecutionTraceRecorder traceRecorder;
 
+        private readonly string traceOutputPath;
+
         private readonly KeyMapping keyMapping;
 
         private readonly BlockingCollection<SoundEventArgs> sound = new BlockingCollection<SoundEventArgs>();
@@ -45,19 +47,28 @@ namespace z80view
             IUIInvalidator invalidate, 
             IAskUserFile askFile, 
             ISoundDeviceSet sound, 
-            Emulator emulator)
+            Emulator emulator,
+            string startupSnapshot = null,
+            string traceOutputPath = null)
         {
             this.invalidate = invalidate;
             this.askFile = askFile;
             this.soundDevice = sound;
             this.emulator = emulator;
             this.traceRecorder = new ExecutionTraceRecorder(emulator);
+            this.traceOutputPath = traceOutputPath;
 
             this.keyMapping = new KeyMapping();
             this.Bitmap = new WriteableBitmap(new Avalonia.PixelSize(352, 312), new Avalonia.Vector(1, 1), PixelFormat.Rgba8888);
             this.DumpCommand = new ActionCommand(Dump);
             this.LoadCommand = new ActionCommand(Load);
             this.TraceCommand = new ActionCommand(SaveTrace);
+
+            if (!string.IsNullOrWhiteSpace(startupSnapshot))
+            {
+                this.emulator.Load(startupSnapshot);
+                this.soundDevice.Reset();
+            }
 
             this.emulatorThread = new Thread(RunEmulator);
             this.emulatorThread.Start();
@@ -96,6 +107,7 @@ namespace z80view
             this.emulatorThread.Join();
             this.drawingThread.Join();
             this.soundThread.Join();
+            SaveTraceOutput();
             this.traceRecorder.Dispose();
 
             this.cancellation.Dispose();
@@ -160,6 +172,29 @@ namespace z80view
             {
                 this.traceRecorder.Stop();
                 this.traceRecorder.Save(file);
+            }
+        }
+
+        private void SaveTraceOutput()
+        {
+            if (string.IsNullOrWhiteSpace(this.traceOutputPath))
+                return;
+
+            var snapshot = this.traceRecorder.GetSnapshot();
+            if (string.IsNullOrWhiteSpace(snapshot.SnapshotSha256))
+                return;
+
+            try
+            {
+                var directory = Path.GetDirectoryName(Path.GetFullPath(this.traceOutputPath));
+                if (!string.IsNullOrWhiteSpace(directory))
+                    Directory.CreateDirectory(directory);
+                this.traceRecorder.Stop();
+                this.traceRecorder.Save(this.traceOutputPath);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"Could not save execution trace: {error.Message}");
             }
         }
 
